@@ -146,6 +146,52 @@ class CampDecisionAuditor:
             )
         )
 
+        # 8. Capped sites must never have entered the M4 calibration sample. This reconciles the
+        #    M4 calibration audit with the M6 hard-cap exclusion so a viral outlier cannot anchor
+        #    the channel mean/variance and flatten the deliverable campsites' booking intent.
+        if exposure_plan.calibration_sample_ids or exposure_plan.cap_excluded_calibration_ids:
+            sample_set = set(exposure_plan.calibration_sample_ids)
+            cap_excluded_set = set(exposure_plan.cap_excluded_calibration_ids)
+            capped_leaked_into_sample = sorted(sample_set & cap_excluded_set)
+            hard_capped_set = set(exposure_plan.exposure_capped_ids)
+            # Every hard-capped site M6 dropped must be present in the M4 cap-exclusion trail.
+            uncatalogued_caps = sorted(hard_capped_set - cap_excluded_set)
+            cap_audit_ok = not capped_leaked_into_sample and not uncatalogued_caps
+            checks.append(
+                InvariantCheckResult(
+                    name="capped_sites_excluded_from_calibration",
+                    passed=cap_audit_ok,
+                    detail=(
+                        "ok"
+                        if cap_audit_ok
+                        else f"leaked_into_sample={capped_leaked_into_sample},"
+                        f"uncatalogued_caps={uncatalogued_caps}"
+                    ),
+                )
+            )
+
+            # 9. Final-ranking reconciliation: every published site must come from the calibration
+            #    sample, and the sample size must match the number of distinct sample sites. This
+            #    lets auditors reconcile the calibration sample against the final ranking end to end.
+            sample_count_ok = (
+                exposure_plan.calibration_sample_size == len(exposure_plan.calibration_sample_ids)
+            )
+            published_outside_sample = sorted(published_set - sample_set)
+            reconcile_ok = sample_count_ok and not published_outside_sample
+            checks.append(
+                InvariantCheckResult(
+                    name="calibration_sample_final_rank_reconciled",
+                    passed=reconcile_ok,
+                    detail=(
+                        f"sample_size={exposure_plan.calibration_sample_size}/"
+                        f"{len(exposure_plan.calibration_sample_ids)},"
+                        f"outside_sample={published_outside_sample}"
+                        if not reconcile_ok
+                        else f"sample={exposure_plan.calibration_sample_size},published={len(published_ids)}"
+                    ),
+                )
+            )
+
         return checks
 
     def record_decision(
@@ -174,6 +220,9 @@ class CampDecisionAuditor:
             "blocked_site_ids": list(exposure_plan.blocked_excluded_ids),
             "abstained_site_ids": list(exposure_plan.abstained_excluded_ids),
             "exposure_capped_site_ids": list(exposure_plan.exposure_capped_ids),
+            "calibration_sample_size": exposure_plan.calibration_sample_size,
+            "calibration_sample_ids": list(exposure_plan.calibration_sample_ids),
+            "cap_excluded_calibration_ids": list(exposure_plan.cap_excluded_calibration_ids),
             "invariant_checks": [chk.to_dict() for chk in checks],
         }
         digest = compute_canonical_digest(body_for_hash)

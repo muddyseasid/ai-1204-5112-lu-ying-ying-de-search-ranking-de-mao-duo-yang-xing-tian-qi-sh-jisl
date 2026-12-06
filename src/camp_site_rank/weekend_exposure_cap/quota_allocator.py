@@ -266,6 +266,17 @@ class ExposureQuotaAllocator:
             and len(final_slots) == effective_target
         )
 
+        calibration_audit = diversity_report.calibration_audit
+        calibration_sample_ids = (
+            tuple(calibration_audit.calibration_sample_ids) if calibration_audit is not None else ()
+        )
+        calibration_sample_size = (
+            calibration_audit.calibration_sample_size if calibration_audit is not None else 0
+        )
+        cap_excluded_calibration_ids = (
+            tuple(calibration_audit.cap_excluded_ids) if calibration_audit is not None else ()
+        )
+
         return FinalExposurePlan(
             request_id=diversity_report.request_id,
             state_edition=edition_snapshot.state_edition,
@@ -278,4 +289,7 @@ class ExposureQuotaAllocator:
             soft_throttled_ids=tuple(sorted(throttled_ids)),
             blocked_excluded_ids=tuple(sorted(blocked_ids)),
             abstained_excluded_ids=tuple(sorted(abstained_ids)),
+            calibration_sample_ids=calibration_sample_ids,
+            calibration_sample_size=calibration_sample_size,
+            cap_excluded_calibration_ids=cap_excluded_calibration_ids,
         )

@@ -143,6 +143,11 @@ class CampsiteRankingRuntime:
                 "observed_min_window_distinct": diversity_report.observed_min_window_distinct,
                 "window_diversity_satisfied": diversity_report.window_diversity_satisfied,
                 "channel_stats": [s.to_dict() for s in diversity_report.channel_stats],
+                "calibration_audit": (
+                    diversity_report.calibration_audit.to_dict()
+                    if diversity_report.calibration_audit is not None
+                    else None
+                ),
             },
             "exposure_plan": exposure_plan.to_dict(),
             "decision_journal": audit_entry.to_dict(),

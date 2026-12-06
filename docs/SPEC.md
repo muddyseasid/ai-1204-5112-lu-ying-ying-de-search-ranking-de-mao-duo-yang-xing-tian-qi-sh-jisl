@@ -22,7 +22,7 @@ core.camp_wal_store (SQLite WAL + 原子 JSON 导出)
 | `feature_packing` | `altitude_norm_min_m`, `altitude_norm_max_m`, `max_tag_vocab`, `default_altitude_m` | 海拔归一化边界、有效设施标签词表与缺测回退值 |
 | `calibration` | `temperature`, `abstain_prob_threshold`, `max_normalized_entropy`, `feature_weights`, `bias` | 温度缩放参数、拒识置信度下限、归一化熵上限与线性权重 |
 | `weather_decay` | `rain_half_life_hours`, `wind_half_life_hours`, `severe_rain_mm_per_hr`, `near_term_horizon_hours`, `near_term_urgency_boost_cap` | 降雨/阵风半衰期、强降水参考阈值、48 小时临期窗口与稀缺加权上限 |
-| `terrain_diversity` | `supported_terrains`, `window_size`, `min_distinct_per_window`, `max_consecutive_same_terrain`, `mmr_novelty_weight`, `channel_weights` | 支持地貌集合、滑动窗长度、窗内最少地貌数、连出上限与多路融合权重 |
+| `terrain_diversity` | `supported_terrains`, `window_size`, `min_distinct_per_window`, `max_consecutive_same_terrain`, `mmr_novelty_weight`, `channel_weights`（并从 `exposure_quota.weekend_site_impression_cap` 读取触顶阈值以剔除标定样本；收缩先验强度 $\kappa_0=6$ 与近 tie 基础带宽为代码内常量） | 支持地貌集合、滑动窗长度、窗内最少地貌数、连出上限与多路融合权重 |
 | `exposure_quota` | `default_page_slots`, `weekend_site_impression_cap`, `soft_throttle_ratio`, `terrain_target_shares` | 终排目标槽位、热门营地周末曝光硬上限、软限流阈值与地貌目标占比 |
 | `hazard_rules` | `priority_order`, `red_alert_rain_mm`, `red_alert_wind_mps` | 多规则裁决优先序与气象自动红警触发阈值 |
 
@@ -52,7 +52,33 @@ $$B = B_{\max} \cdot \exp\left(-\frac{\Delta h}{0.55 \cdot 48}\right) \cdot S(v)
 
 ### 3.4 多路异构分值校准与地貌滑动窗重排（M4）
 
-对每个召回通道 $c$ 的请求内样本序列 $\{x_{c,i}\}$，计算均值 $\mu_c$ 与标准差 $\sigma_c$；若 $\sigma_c < 10^{-9}$ 则置为 $0.5$，否则映射为 $\tilde{x}_{c,i} = \sigma((x_{c,i} - \mu_c) / \sigma_c)$ 后再按归一化通道权重线性融合。随后以贪心滑动窗策略构造终排候选序：优先满足 `max_consecutive_same_terrain <= 1` 与窗口内至少 `min_distinct_per_window` 类地貌，结合新颖度奖励提升未出现地貌排序。
+#### 3.4.1 标定样本与触顶剔除
+
+每个召回通道的均值/方差**仅由可投放标定样本**估计：硬阻断（M5/M3）与拒识（M2）候选不进入 M4；当候选 `weekend_impressions >= weekend_site_impression_cap`（触顶）时，该营地被标记 `cap_excluded_from_calibration=True` 且**不得进入任何通道的标定样本**，但其仍随重排透传，由 M6 权威剔除进 `exposure_capped_ids`。设通道 $c$ 的可投放标定集合为 $\mathcal{S}_c$（样本量 $n_c=|\mathcal{S}_c|$），触顶异常高分因此无法抬高 $\mu_c$、放大 $\sigma_c$ 而压平其余营地的预订意愿。
+
+#### 3.4.2 小样本经验贝叶斯收缩标准化
+
+对标定样本计算 $\mu_c=\frac{1}{n_c}\sum_{i\in\mathcal{S}_c}x_{c,i}$ 与总体标准差 $\sigma_c=\sqrt{\frac{1}{n_c}\sum_{i\in\mathcal{S}_c}(x_{c,i}-\mu_c)^2}$；当 $n_c=0$ 时通道确定性归约到中性 $0.5$，当 $\sigma_c<10^{-9}$（常量通道）同样归约 $0.5$。收缩强度取经验贝叶斯形式
+
+$$\kappa_c=\frac{n_c}{n_c+\kappa_0},\qquad \kappa_0=6$$
+
+样本越少 $\kappa_c$ 越小（$n=3\Rightarrow 1/3$，$n=4\Rightarrow 0.4$，$n\to\infty\Rightarrow 1$），z-score 被阻尼后再过 Sigmoid：
+
+$$\tilde{x}_{c,i}=\sigma\!\bigl(\kappa_c\,(x_{c,i}-\mu_c)/\sigma_c\bigr)$$
+
+由此候选仅三四个时，微小原始差距不会被放大成接近 $0/1$ 的两极；触顶行用可投放统计量变换但不参与统计量本身。各通道按归一化权重线性融合得 `fused_base_score`，每通道的 `sample_size` 与 `shrinkage_strength` 写入 `ChannelScaleStats` 供审计。
+
+#### 3.4.3 按样本量裁决的近预订率防反转
+
+预订概率是最可信信号。按收缩强度自适应放大噪声带宽（半带宽对齐分桶 `round(x/band)`，保证带宽内即使跨越整数桶边界也共享一层）：
+
+$$b_{\text{book}}=b_{\text{book},0}\,(2-\kappa),\qquad b_{\text{fused}}=b_{\text{fused},0}\,(2-\kappa)$$
+
+终排与多样性贪心的确定性排序键为 `(-booking_layer, -fused_layer, -fused_score, -booking_prob, site_id)`：预订率差距超过 $b_{\text{book}}$ 的真实差距永远主导，绝不被其它通道标准化噪声拉反；落入同一预订噪声层（统计不可区分）的相近营地再由融合分层裁决，融合分自身也按 $b_{\text{fused}}$ 分桶，避免微差伪造层级。随后以贪心滑动窗策略构造终排：优先满足 `max_consecutive_same_terrain <= 1` 与窗口内至少 `min_distinct_per_window` 类地貌，结合新颖度奖励提升未出现地貌排序；同输入重跑结果逐字节确定。
+
+#### 3.4.4 标定样本—终排对账
+
+M4 输出 `CalibrationSampleAudit`（标定样本 ID、样本量、触顶剔除 ID、各通道收缩强度、近 tie 带宽），M6 透传进 `FinalExposurePlan`。M7 在原 7 项不变量之外追加两项对账：`capped_sites_excluded_from_calibration`（触顶营地零泄漏进标定样本，且 M6 硬触顶清单与 M4 触顶剔除轨迹一致）与 `calibration_sample_final_rank_reconciled`（样本量与去重样本数一致，且每个发布营地都来自标定样本）。审计字段随决策台账纳入 SHA-256 哈希，重跑后台账与终排一起变化。
 
 ### 3.5 WAL 乐观锁与多规则冲突硬裁决（M5）
 

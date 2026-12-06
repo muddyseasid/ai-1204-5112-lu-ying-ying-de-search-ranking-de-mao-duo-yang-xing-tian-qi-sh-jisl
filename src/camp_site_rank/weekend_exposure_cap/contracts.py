@@ -58,6 +58,11 @@ class FinalExposurePlan:
     soft_throttled_ids: tuple[str, ...]
     blocked_excluded_ids: tuple[str, ...]
     abstained_excluded_ids: tuple[str, ...]
+    # Calibration-sample reconciliation trail propagated from M4. Capped sites never enter this
+    # sample; every published site must belong to it so the journal can reconcile M4 -> M6 -> M7.
+    calibration_sample_ids: tuple[str, ...] = ()
+    calibration_sample_size: int = 0
+    cap_excluded_calibration_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -71,6 +76,9 @@ class FinalExposurePlan:
             "soft_throttled_ids": list(self.soft_throttled_ids),
             "blocked_excluded_ids": list(self.blocked_excluded_ids),
             "abstained_excluded_ids": list(self.abstained_excluded_ids),
+            "calibration_sample_size": self.calibration_sample_size,
+            "calibration_sample_ids": list(self.calibration_sample_ids),
+            "cap_excluded_calibration_ids": list(self.cap_excluded_calibration_ids),
             "terrain_quotas": [q.to_dict() for q in self.terrain_quotas],
             "final_slots": [slot.to_dict() for slot in self.final_slots],
         }

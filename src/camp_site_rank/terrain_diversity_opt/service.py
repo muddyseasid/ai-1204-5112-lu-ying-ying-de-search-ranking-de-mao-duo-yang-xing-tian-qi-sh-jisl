@@ -20,7 +20,13 @@ class TerrainDiversityOptService:
     """Orchestrates heterogeneous recall-channel score calibration and terrain window reranking."""
 
     def __init__(self, policy: dict[str, Any] | None = None) -> None:
-        cfg = (policy or {}).get("terrain_diversity", {})
+        full_policy = policy or {}
+        cfg = dict(full_policy.get("terrain_diversity", {}))
+        # M4 must exclude the same impression-capped sites from calibration that M6 later drops.
+        # Read the authoritative cap across the module boundary via the policy dict only.
+        exposure_cfg = full_policy.get("exposure_quota", {})
+        if "weekend_site_impression_cap" in exposure_cfg:
+            cfg["weekend_site_impression_cap"] = exposure_cfg["weekend_site_impression_cap"]
         self._solver = TerrainDiversitySolver(cfg)
 
     def optimize_terrain_ranking(

@@ -120,11 +120,14 @@ class TestCampDecisionJournal(unittest.TestCase):
         ]
 
     def test_valid_plan_passes_all_invariants_and_persists_to_wal(self) -> None:
-        """All 7 post-ranking invariants pass on a clean plan and persist to SQLite WAL."""
+        """All post-ranking invariants pass on a clean plan and persist to SQLite WAL."""
         plan, snap = self._run_to_exposure(self._valid_candidates(), target_slots=2)
         entry = self.journal.record_and_verify(plan, snap)
         self.assertTrue(entry.all_invariants_passed)
-        self.assertEqual(len(entry.invariant_checks), 7)
+        self.assertEqual(len(entry.invariant_checks), 9)
+        chk_map = {c.name: c.passed for c in entry.invariant_checks}
+        self.assertTrue(chk_map["capped_sites_excluded_from_calibration"])
+        self.assertTrue(chk_map["calibration_sample_final_rank_reconciled"])
         self.assertIn("jrn-blk-03", entry.blocked_site_ids)
         self.assertNotIn("jrn-blk-03", entry.published_site_ids)
 
@@ -279,6 +282,69 @@ class TestCampDecisionJournal(unittest.TestCase):
         self.assertEqual(len(recent), 2)
         self.assertEqual(recent[0]["journal_id"], e2.journal_id)
         self.assertEqual(recent[1]["journal_id"], e1.journal_id)
+
+    def test_invariant_catches_capped_site_leaking_into_calibration_sample(self) -> None:
+        """A hard-capped campsite listed inside the calibration sample fails the cap audit."""
+        plan, snap = self._run_to_exposure(self._valid_candidates(), target_slots=2)
+        bad_plan = FinalExposurePlan(
+            request_id="req-cap-leak",
+            state_edition=snap.state_edition,
+            requested_slots=plan.requested_slots,
+            effective_target_slots=plan.effective_target_slots,
+            final_slots=plan.final_slots,
+            terrain_quotas=plan.terrain_quotas,
+            quota_sum_conserved=True,
+            exposure_capped_ids=("viral-x",),
+            soft_throttled_ids=(),
+            blocked_excluded_ids=plan.blocked_excluded_ids,
+            abstained_excluded_ids=plan.abstained_excluded_ids,
+            # viral-x is simultaneously capped and inside the calibration sample.
+            calibration_sample_ids=("jrn-vl-01", "jrn-lk-02", "viral-x"),
+            calibration_sample_size=3,
+            cap_excluded_calibration_ids=("viral-x",),
+        )
+        entry = self.journal.record_and_verify(bad_plan, snap)
+        chk_map = {c.name: c.passed for c in entry.invariant_checks}
+        self.assertFalse(chk_map["capped_sites_excluded_from_calibration"])
+        self.assertFalse(entry.all_invariants_passed)
+
+    def test_invariant_catches_published_site_outside_calibration_sample(self) -> None:
+        """A published campsite absent from the calibration sample fails the reconciliation check."""
+        plan, snap = self._run_to_exposure(self._valid_candidates(), target_slots=2)
+        published_ids = [s.site_id for s in plan.final_slots]
+        # Drop one published site from the declared calibration sample.
+        partial_sample = tuple(sid for sid in published_ids[1:])
+        bad_plan = FinalExposurePlan(
+            request_id="req-reconcile",
+            state_edition=snap.state_edition,
+            requested_slots=plan.requested_slots,
+            effective_target_slots=plan.effective_target_slots,
+            final_slots=plan.final_slots,
+            terrain_quotas=plan.terrain_quotas,
+            quota_sum_conserved=True,
+            exposure_capped_ids=(),
+            soft_throttled_ids=(),
+            blocked_excluded_ids=plan.blocked_excluded_ids,
+            abstained_excluded_ids=plan.abstained_excluded_ids,
+            calibration_sample_ids=partial_sample,
+            calibration_sample_size=len(partial_sample),
+            cap_excluded_calibration_ids=(),
+        )
+        entry = self.journal.record_and_verify(bad_plan, snap)
+        chk_map = {c.name: c.passed for c in entry.invariant_checks}
+        self.assertFalse(chk_map["calibration_sample_final_rank_reconciled"])
+        self.assertFalse(entry.all_invariants_passed)
+
+    def test_full_pipeline_calibration_audit_reconciles_with_final_ranking(self) -> None:
+        """End-to-end plan carries a calibration sample that reconciles M4 -> M6 -> journal."""
+        plan, snap = self._run_to_exposure(self._valid_candidates(), target_slots=2)
+        self.assertGreater(plan.calibration_sample_size, 0)
+        entry = self.journal.record_and_verify(plan, snap)
+        chk_map = {c.name: c.passed for c in entry.invariant_checks}
+        self.assertTrue(chk_map["capped_sites_excluded_from_calibration"])
+        self.assertTrue(chk_map["calibration_sample_final_rank_reconciled"])
+        published = set(entry.published_site_ids)
+        self.assertTrue(published.issubset(set(plan.calibration_sample_ids)))
 
 
 if __name__ == "__main__":
